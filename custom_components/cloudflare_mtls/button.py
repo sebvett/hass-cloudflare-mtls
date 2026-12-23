@@ -71,7 +71,8 @@ class IssueCertButton(ButtonEntity):
             await self._manager._async_persistent_link(name, url, password)
             return
         if mobile_entry := self._manager.mobile_entries().get(self._key):
-            await self._manager.async_issue(mobile_entry)
+            url = await self._manager.async_issue(mobile_entry)
+            await self._manager._async_persistent_link(mobile_entry.title, url, pushed_to_phone=True)
 
 
 class RevokeCertButton(ButtonEntity):

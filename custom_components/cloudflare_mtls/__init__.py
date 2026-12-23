@@ -6,7 +6,7 @@ import asyncio
 import base64
 from datetime import timedelta
 import html
-from ipaddress import ip_address
+from ipaddress import IPv4Address, IPv6Address, ip_address, ip_network
 import logging
 import secrets
 import time
@@ -68,6 +68,21 @@ from .const import (
 _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS = [Platform.SENSOR, Platform.BUTTON]
+# Tailscale / WireGuard CGNAT space (RFC 6598, not publicly routable)
+CGNAT_NET = ip_network("100.64.0.0/10")
+
+
+def _is_private_client(remote: str | None, headers: Any) -> bool:
+    """True for LAN/loopback/VPN (including Tailscale 100.64.0.0/10), never Cloudflare."""
+    if any(h in headers for h in ("CF-Connecting-IP", "CF-Ray")):
+        return False
+    try:
+        ip = ip_address(remote or "")
+    except ValueError:
+        return False
+    if isinstance(ip, IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return is_local(ip) or (isinstance(ip, IPv4Address) and ip in CGNAT_NET)
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
@@ -189,8 +204,11 @@ class CertManager:
                 "Home Assistant has no local URL configured. Set an Internal URL under Settings → System → Network."
             ) from err
 
+    def link_path(self, token: str) -> str:
+        return f"{ENROLL_PATH}/{token}"
+
     def link_url(self, token: str) -> str:
-        return f"{self._local_base_url()}{ENROLL_PATH}/{token}"
+        return f"{self._local_base_url()}{self.link_path(token)}"
 
     def try_link_url(self, token: str) -> str | None:
         try:
@@ -353,15 +371,19 @@ class CertManager:
     async def async_mark_downloaded(self, token: str) -> None:
         """Record a download and revoke any replaced previous certificate."""
         prev_id: str | None = None
+        title: str | None = None
         async with self._lock:
             link = self.data["links"].get(token)
             if not link:
                 return
+            title = link.get("title")
             link.setdefault("downloaded", int(time.time()))
             cert = self.data["certs"].get(link["entry_id"])
             if cert and (prev_id := cert.pop("previous_cf_id", None)):
                 pass
             await self._save()
+        if title:
+            await self._async_dismiss_persistent_link(title)
         if prev_id:
             try:
                 await self.api.revoke_cert(self.zone_id, prev_id)
@@ -385,6 +407,7 @@ class CertManager:
             del self.data["certs"][key]
             self._drop_links(key)
             await self._save()
+        await self._async_dismiss_persistent_link(cert["title"])
         if key.startswith(STANDALONE_PREFIX):
             dev_reg = dr.async_get(self.hass)
             if device := dev_reg.async_get_device(identifiers={(DOMAIN, key)}):
@@ -417,24 +440,48 @@ class CertManager:
             await self._save()
         self._notify_updated()
 
-    async def _async_persistent_link(self, title: str, url: str, password: str | None = None) -> None:
+    async def _async_persistent_link(
+        self, title: str, url: str, password: str | None = None, *, pushed_to_phone: bool = False
+    ) -> None:
+        token = url.rsplit("/", 1)[-1]
+        rel = self.link_path(token)
         pw_line = f"\n\nPassword: `{password}`" if password else ""
+        if pushed_to_phone:
+            notif_title = f"Certificate sent to {title}"
+            msg = (
+                f"Sent to **{title}** — download on LAN or Tailscale within 24 hours, "
+                f"or [open the install page]({rel}) directly.{pw_line}"
+            )
+        else:
+            notif_title = f"mTLS certificate ready for {title}"
+            msg = (
+                f"Open on LAN or Tailscale within 24 hours to install the certificate:\n\n"
+                f"[Open install page]({rel}){pw_line}"
+            )
         try:
             await self.hass.services.async_call(
                 "persistent_notification",
                 "create",
                 {
-                    "title": f"mTLS certificate ready for {title}",
-                    "message": (
-                        f"Open this link on your home Wi-Fi within 24 hours to install the certificate:\n\n"
-                        f"[{url}]({url}){pw_line}"
-                    ),
+                    "title": notif_title,
+                    "message": msg,
                     "notification_id": f"{DOMAIN}_{slugify(title)}",
                 },
                 blocking=False,
             )
         except Exception as err:  # noqa: BLE001
             _LOGGER.warning("Could not create persistent notification for %s: %s", title, err)
+
+    async def _async_dismiss_persistent_link(self, title: str) -> None:
+        try:
+            await self.hass.services.async_call(
+                "persistent_notification",
+                "dismiss",
+                {"notification_id": f"{DOMAIN}_{slugify(title)}"},
+                blocking=False,
+            )
+        except Exception:  # noqa: BLE001
+            pass
 
     async def _async_notify(self, entry: ConfigEntry, token: str) -> None:
         # mobile_app registers notify.mobile_app_<device name> once the app has sent its push token
@@ -561,20 +608,17 @@ class EnrollView(HomeAssistantView):
 
     async def get(self, request: web.Request, token: str) -> web.Response:
         hass = request.app[KEY_HASS]
-        try:
-            local = is_local(ip_address(request.remote or ""))
-        except ValueError:
-            local = False
-        # Belt and braces: never serve anything that came through Cloudflare, even if a
-        # reverse proxy without X-Forwarded-For makes it look local
-        local = local and not any(h in request.headers for h in ("CF-Connecting-IP", "CF-Ray"))
         headers = {
             "Cache-Control": "no-store",
             "Referrer-Policy": "no-referrer",
             "X-Content-Type-Options": "nosniff",
         }
-        if not local:
-            return web.Response(status=403, text="Forbidden\n", headers=headers)
+        if not _is_private_client(request.remote, request.headers):
+            return web.Response(
+                status=403,
+                text="Forbidden: open this link on your local network or VPN (not through Cloudflare).\n",
+                headers=headers,
+            )
         manager: CertManager | None = hass.data.get(DOMAIN)
         if manager:
             await manager.async_expire_links()

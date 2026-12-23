@@ -240,6 +240,7 @@ _install_stubs()
 from custom_components.cloudflare_mtls import (  # noqa: E402
     PAGE,
     CertManager,
+    _is_private_client,
     _make_csr,
     _make_p12,
     check_ha_network,
@@ -523,6 +524,16 @@ class TestCertManager(unittest.IsolatedAsyncioTestCase):
         notes2 = check_ha_network(hass, "hass.example.com")
         self.assertFalse(any("trusted proxies" in n for n in notes2))
         self.assertTrue(any("✅" in n for n in notes2))
+
+    def test_is_private_client_allows_lan_and_tailscale_blocks_public_and_cf(self):
+        self.assertTrue(_is_private_client("192.168.1.50", {}))
+        self.assertTrue(_is_private_client("100.64.1.2", {}))
+        self.assertTrue(_is_private_client("100.127.255.254", {}))
+        self.assertTrue(_is_private_client("::ffff:100.80.1.2", {}))
+        self.assertFalse(_is_private_client("8.8.8.8", {}))
+        self.assertFalse(_is_private_client("100.64.1.2", {"CF-Ray": "abc"}))
+        self.assertFalse(_is_private_client("192.168.1.50", {"CF-Connecting-IP": "1.2.3.4"}))
+        self.assertFalse(_is_private_client("", {}))
 
 
 if __name__ == "__main__":

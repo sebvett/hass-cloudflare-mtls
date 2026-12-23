@@ -328,9 +328,10 @@ class CloudflareMtlsOptionsFlow(OptionsFlow):
                 errors["base"] = "action_failed"
                 placeholders["error"] = str(err)
             else:
+                rel = manager.link_path(url.rsplit("/", 1)[-1])
                 self._link_summary = (
                     f"**{name}**\n\n"
-                    f"- **Install link (home Wi-Fi only):** [{url}]({url})\n"
+                    f"- **Install link (LAN / VPN only):** [Open install page]({rel})\n"
                     f"- **Password:** `{password}`\n\n"
                     "Open the link on that device to download `hass.p12` and follow the OS/browser instructions."
                 )
@@ -364,7 +365,8 @@ class CloudflareMtlsOptionsFlow(OptionsFlow):
                         except HomeAssistantError as err:
                             lines.append(f"- ⚠️ **{app.title}:** {err}")
                         else:
-                            lines.append(f"- ✅ **{app.title}:** [{url}]({url}) (notification sent)")
+                            rel = manager.link_path(url.rsplit("/", 1)[-1])
+                            lines.append(f"- ✅ **{app.title}:** [Open install page]({rel}) (notification sent)")
                 self._link_summary = "\n".join(lines)
                 return await self.async_step_link()
 
@@ -495,8 +497,9 @@ class CloudflareMtlsOptionsFlow(OptionsFlow):
                 kind = "Browser/Device" if key.startswith(STANDALONE_PREFIX) else "App"
                 pending = manager.pending_links_for(key)
                 suffix = ""
-                if pending and (url := manager.try_link_url(pending[0][0])):
-                    suffix = f" — [pending link]({url})"
+                if pending:
+                    rel = manager.link_path(pending[0][0])
+                    suffix = f" — [pending link]({rel})"
                 lines.append(f"- **{cert['title']}** ({kind}): `{cert['cf_id']}`{suffix}")
         else:
             lines.append("No active certificates issued yet.")
