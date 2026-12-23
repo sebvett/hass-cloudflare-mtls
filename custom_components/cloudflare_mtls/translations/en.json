@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Cloudflare client certificates",
-        "description": "- **Automatic:** a token with broad access, for example all permissions on the account. [Pre-filled setup token]({setup_url}): add **Cloudflare Tunnel: Edit** for the tunnel route, and **API Tokens: Edit** so it can restrict itself.\n- **Manual:** a token with only **SSL and Certificates: Edit** on your zone, after you've set up Cloudflare yourself.",
+        "description": "- **Automatic:** use a [pre-filled setup token]({setup_url}) (includes SSL, WAF, DNS, Tunnel, and API Tokens permissions so it can configure everything and then restrict itself).\n- **Manual:** use a token with only **SSL and Certificates: Edit** on your zone, after setting up Cloudflare yourself.",
         "data": {
           "api_token": "API token"
         }
@@ -17,7 +17,7 @@
       "reconfigure": {
         "title": "Cloudflare client certificates",
         "data": {
-          "api_token": "API token",
+          "api_token": "API token (leave blank to keep current)",
           "hostname": "Hostname"
         },
         "data_description": {
@@ -34,6 +34,7 @@
           "service": "Service URL"
         },
         "data_description": {
+          "block_mcp": "Blocks external access to Home Assistant's MCP endpoint on this hostname.",
           "tunnel": "An existing DNS record is never changed.",
           "service": "e.g. http://localhost:8123"
         }
@@ -45,14 +46,22 @@
           "hostname": "Hostname"
         }
       },
-      "manual_check": {
-        "title": "Manual setup: check",
-        "description": "{report}"
+      "finish": {
+        "title": "Setup verification & initial certificates",
+        "description": "{report}\n\nOptionally issue certificates now for existing phones or this computer:",
+        "data": {
+          "issue_devices": "Issue certificates for existing mobile apps",
+          "this_device_name": "Also create a certificate for this browser / computer (optional name)"
+        },
+        "data_description": {
+          "this_device_name": "e.g. Work Laptop — leave blank to skip. A persistent notification will show your local install link."
+        }
       }
     },
     "error": {
       "invalid_auth": "Cloudflare rejected the token, or it can't manage client certificates for this zone.",
       "no_zones": "The token can't see any zones.",
+      "invalid_host": "Enter a hostname like hass.example.com (without https:// or a path).",
       "not_in_zone": "The hostname must be in the chosen zone.",
       "setup_failed": "Cloudflare setup failed."
     },
@@ -61,6 +70,71 @@
       "single_instance_allowed": "Already configured.",
       "missing_certs": "The token can't manage client certificates on this zone. Give it SSL and Certificates: Edit.",
       "reconfigure_successful": "The new settings are saved."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Cloudflare mTLS management",
+        "description": "Issue, inspect, or revoke client certificates for phones and browsers.",
+        "menu_options": {
+          "this_device": "Set up this device (browser / laptop)",
+          "issue_app": "Issue certificate for a phone / app",
+          "revoke": "Revoke certificate or remove device",
+          "adopt": "Adopt existing Cloudflare certificate",
+          "status": "Check Cloudflare & network status"
+        }
+      },
+      "this_device": {
+        "title": "Set up this device",
+        "description": "Creates a client certificate for a browser or computer and gives you a one-time local install link.\n\n{error}",
+        "data": {
+          "name": "Device name"
+        },
+        "data_description": {
+          "name": "Shown in Home Assistant and the certificate label (e.g. MacBook Pro)."
+        }
+      },
+      "issue_app": {
+        "title": "Issue certificate for mobile app",
+        "description": "Issues a new certificate and sends a push notification (with a persistent notification fallback). Any existing certificate stays valid until the new one is downloaded.\n\n{error}",
+        "data": {
+          "devices": "Mobile app devices"
+        }
+      },
+      "revoke": {
+        "title": "Revoke certificate or remove device",
+        "description": "Revokes the device's certificate in Cloudflare immediately. Standalone browser/laptop devices are always removed from Home Assistant when revoked.\n\n{error}",
+        "data": {
+          "device": "Device",
+          "remove_device": "Also remove this Mobile App device from Home Assistant"
+        }
+      },
+      "adopt": {
+        "title": "Adopt existing certificate",
+        "description": "Link a client certificate you created in the Cloudflare dashboard to a Mobile App device so it is revoked when the device is removed.\n\n{error}",
+        "data": {
+          "device": "Mobile app device",
+          "certificate_id": "Cloudflare certificate ID"
+        }
+      },
+      "status": {
+        "title": "Cloudflare & network status",
+        "description": "{report}"
+      },
+      "link": {
+        "title": "Certificate ready",
+        "description": "{summary}"
+      }
+    },
+    "error": {
+      "action_failed": "Operation failed.",
+      "select_one": "Select at least one device."
+    },
+    "abort": {
+      "not_loaded": "Cloudflare mTLS is not currently loaded.",
+      "no_mobile_apps": "No Home Assistant Mobile App devices are registered yet.",
+      "no_devices": "No devices or certificates are available to revoke."
     }
   },
   "issues": {
@@ -92,6 +166,9 @@
           "invalid_auth": "Cloudflare rejected the token, or it can't manage client certificates for this zone.",
           "still_broad": "This token can still do more than needed. Limit it to SSL and Certificates: Edit on this zone.",
           "restrict_failed": "Cloudflare refused the change."
+        },
+        "abort": {
+          "entry_removed": "The Cloudflare mTLS integration has been removed."
         }
       }
     },
@@ -106,23 +183,54 @@
         },
         "error": {
           "setup_failed": "Cloudflare refused the change."
+        },
+        "abort": {
+          "entry_removed": "The Cloudflare mTLS integration has been removed."
         }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "active_certificates": {
+        "name": "Active certificates"
+      },
+      "certificate_status": {
+        "name": "mTLS certificate",
+        "state": {
+          "active": "Active",
+          "pending_download": "Pending download",
+          "none": "None"
+        }
+      }
+    },
+    "button": {
+      "issue_certificate": {
+        "name": "Issue mTLS certificate"
+      },
+      "revoke_certificate": {
+        "name": "Revoke mTLS certificate"
       }
     }
   },
   "services": {
     "issue": {
       "name": "Issue certificate",
-      "description": "Issues a new client certificate for an app install, revokes its previous one and sends the device a download link (local network only).",
+      "description": "Issues a new client certificate for an app install or named browser/computer, and returns a one-time local download link. Any previous certificate is revoked once the new one is downloaded.",
       "fields": {
         "device_id": {
-          "name": "Device"
+          "name": "Device",
+          "description": "Existing Mobile App or Cloudflare mTLS device."
+        },
+        "name": {
+          "name": "Name",
+          "description": "Create a standalone certificate for a laptop or browser (used when Device is omitted)."
         }
       }
     },
     "revoke": {
       "name": "Revoke certificate",
-      "description": "Revokes the client certificate of an app install.",
+      "description": "Revokes the client certificate of an app install or standalone device.",
       "fields": {
         "device_id": {
           "name": "Device"
@@ -143,7 +251,7 @@
     },
     "list": {
       "name": "List certificates",
-      "description": "Lists app installs with their certificate and any pending download links."
+      "description": "Lists app installs and standalone devices with their certificate and any pending download links."
     }
   }
 }

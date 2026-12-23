@@ -14,6 +14,7 @@ from homeassistant.exceptions import HomeAssistantError
 API = "https://api.cloudflare.com/client/v4"
 WAF_PHASE = "http_request_firewall_custom"
 RULE_DESCRIPTION = "cloudflare_mtls: require a client certificate on {host}"
+REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=30)
 
 
 class CloudflareError(HomeAssistantError):
@@ -49,12 +50,14 @@ def restricted_token_url(account_id: str | None, zone_id: str) -> str:
 
 
 def setup_token_url() -> str:
-    """Dashboard link pre-filled with what first-time setup can use (add Tunnel edit by hand)."""
+    """Dashboard link pre-filled with everything first-time automatic setup uses."""
     keys = [
         {"key": "ssl_and_certificates", "type": "edit"},
         {"key": "firewall_services", "type": "edit"},
         {"key": "dns", "type": "edit"},
         {"key": "zone", "type": "read"},
+        {"key": "argotunnel", "type": "edit"},
+        {"key": "api_tokens", "type": "edit"},
     ]
     encoded = quote(json.dumps(keys, separators=(",", ":")))
     return (
@@ -71,6 +74,7 @@ class CloudflareApi:
         self._headers = {"Authorization": f"Bearer {token}"}
 
     async def _request(self, method: str, path: str, **kwargs: Any) -> tuple[int, dict[str, Any]]:
+        kwargs.setdefault("timeout", REQUEST_TIMEOUT)
         try:
             async with self._session.request(method, API + path, headers=self._headers, **kwargs) as resp:
                 return resp.status, (await resp.json(content_type=None)) or {}
@@ -92,7 +96,21 @@ class CloudflareApi:
         return missing_ok and status == 404
 
     async def zones(self) -> list[dict[str, Any]]:
-        return await self.call("GET", "/zones", params={"per_page": 50})
+        zones: list[dict[str, Any]] = []
+        page = 1
+        while True:
+            status, body = await self._request("GET", "/zones", params={"per_page": 50, "page": page})
+            if not body.get("success"):
+                errors = "; ".join(e.get("message", "") for e in body.get("errors", [])) or f"HTTP {status}"
+                raise CloudflareError(f"Cloudflare GET /zones: {errors}")
+            batch = body.get("result") or []
+            zones.extend(batch)
+            info = body.get("result_info") or {}
+            total_pages = info.get("total_pages", 1)
+            if page >= total_pages or not batch:
+                break
+            page += 1
+        return zones
 
     async def capabilities(self, zone_id: str, account_id: str | None, zone_count: int) -> Capabilities:
         caps = Capabilities(other_zones=max(zone_count - 1, 0))
@@ -101,7 +119,7 @@ class CloudflareApi:
         caps.waf = await self._can(f"/zones/{zone_id}/rulesets/phases/{WAF_PHASE}/entrypoint", missing_ok=True)
         caps.dns = await self._can(f"/zones/{zone_id}/dns_records?per_page=1")
         if account_id:
-            status, body = await self._request("GET", f"/accounts/{account_id}/cfd_tunnel?is_deleted=false")
+            _status, body = await self._request("GET", f"/accounts/{account_id}/cfd_tunnel?is_deleted=false")
             # Listing succeeds even without tunnel access; it just shows only what the token may see
             if body.get("success") and body["result"]:
                 caps.tunnels = [t for t in body["result"] if t.get("remote_config")]
@@ -174,7 +192,13 @@ class CloudflareApi:
         return await self.call("GET", f"/zones/{zone_id}/client_certificates/{cert_id}")
 
     async def revoke_cert(self, zone_id: str, cert_id: str) -> None:
-        await self.call("DELETE", f"/zones/{zone_id}/client_certificates/{cert_id}")
+        status, body = await self._request("DELETE", f"/zones/{zone_id}/client_certificates/{cert_id}")
+        if body.get("success") or status == 404:
+            return
+        errors = "; ".join(e.get("message", "") for e in body.get("errors", [])) or f"HTTP {status}"
+        if "already revoked" in errors.lower() or "not found" in errors.lower():
+            return
+        raise CloudflareError(f"Cloudflare DELETE /zones/{zone_id}/client_certificates/{cert_id}: {errors}")
 
     async def mtls_hostnames(self, zone_id: str) -> list[str]:
         result = await self.call("GET", f"/zones/{zone_id}/certificate_authorities/hostname_associations")
@@ -195,7 +219,7 @@ class CloudflareApi:
         """Block requests to host without a valid, unrevoked client certificate."""
         expression = f'(http.host eq "{host}" and (not cf.tls_client_auth.cert_verified or cf.tls_client_auth.cert_revoked))'
         if block_mcp:
-            expression += f' or (http.host eq "{host}" and starts_with(http.request.uri.path, "/api/mcp"))'
+            expression += f' or (http.host eq "{host}" and starts_with(lower(http.request.uri.path), "/api/mcp"))'
         rule = {
             "action": "block",
             "expression": expression,
@@ -221,7 +245,7 @@ class CloudflareApi:
         config = (await self.call("GET", path) or {}).get("config") or {}
         ingress = config.get("ingress") or [{"service": "http_status:404"}]
         for item in ingress:
-            if item.get("hostname") == host:
+            if item.get("hostname") == host and not item.get("path"):
                 item["service"] = service
                 break
         else:
@@ -238,5 +262,7 @@ class CloudflareApi:
                 f"/zones/{zone_id}/dns_records",
                 json={"type": "CNAME", "name": host, "content": target, "proxied": True, "comment": "cloudflare_mtls"},
             )
+        elif any(r["type"] == "CNAME" and r["content"] == target and not r.get("proxied") for r in records):
+            raise CloudflareError(f"{host} points at the tunnel but is not proxied (orange cloud); enable proxy in Cloudflare DNS")
         elif not any(r["type"] == "CNAME" and r["content"] == target for r in records):
             raise CloudflareError(f"{host} already has a DNS record that doesn't point at the tunnel; not changing it")

@@ -20,3 +20,7 @@ ENROLL_PATH = "/api/cloudflare_mtls/enroll"
 
 ISSUE_BROAD_TOKEN = "broad_token"
 ISSUE_MTLS_OFF = "mtls_not_enabled"
+
+SIGNAL_CERTS_UPDATED = f"{DOMAIN}_certs_updated"
+PENDING_SETUP_KEY = f"{DOMAIN}_pending_setup"
+STANDALONE_PREFIX = "standalone:"

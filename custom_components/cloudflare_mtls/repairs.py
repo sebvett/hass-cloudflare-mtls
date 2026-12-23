@@ -19,12 +19,15 @@ from .const import CONF_ACCOUNT_ID, CONF_API_TOKEN, CONF_HOSTNAME, CONF_ZONE_ID,
 class RestrictTokenFlow(RepairsFlow):
     """Swap the setup token for one limited to client certificates on the zone."""
 
-    def __init__(self, entry_id: str) -> None:
+    def __init__(self, entry_id: str, extras: str = "") -> None:
         self._entry_id = entry_id
+        self._extras = extras
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> FlowResult:
         # HA passes {"issue_id": ...} here, so the forms live in their own steps
         entry = self.hass.config_entries.async_get_entry(self._entry_id)
+        if not entry:
+            return self.async_abort(reason="entry_removed")
         api = CloudflareApi(async_get_clientsession(self.hass), entry.data[CONF_API_TOKEN])
         if await api.can_restrict_self(entry.data.get(CONF_ACCOUNT_ID)):
             return self.async_show_menu(step_id="choose", menu_options=["restrict", "token"])
@@ -32,6 +35,8 @@ class RestrictTokenFlow(RepairsFlow):
 
     async def async_step_restrict(self, user_input: dict[str, Any] | None = None) -> FlowResult:
         entry = self.hass.config_entries.async_get_entry(self._entry_id)
+        if not entry:
+            return self.async_abort(reason="entry_removed")
         errors: dict[str, str] = {}
         placeholders = {"zone": entry.data.get(CONF_ZONE_NAME, entry.data[CONF_ZONE_ID]), "error": ""}
         if user_input is not None:
@@ -50,6 +55,8 @@ class RestrictTokenFlow(RepairsFlow):
 
     async def async_step_token(self, user_input: dict[str, Any] | None = None) -> FlowResult:
         entry = self.hass.config_entries.async_get_entry(self._entry_id)
+        if not entry:
+            return self.async_abort(reason="entry_removed")
         errors: dict[str, str] = {}
         if user_input is not None:
             api = CloudflareApi(async_get_clientsession(self.hass), user_input[CONF_API_TOKEN])
@@ -75,7 +82,8 @@ class RestrictTokenFlow(RepairsFlow):
             ),
             errors=errors,
             description_placeholders={
-                "url": restricted_token_url(entry.data.get(CONF_ACCOUNT_ID), entry.data[CONF_ZONE_ID])
+                "extras": self._extras or "extra permissions",
+                "url": restricted_token_url(entry.data.get(CONF_ACCOUNT_ID), entry.data[CONF_ZONE_ID]),
             },
         )
 
@@ -91,6 +99,8 @@ class EnableMtlsFlow(RepairsFlow):
 
     async def async_step_confirm(self, user_input: dict[str, Any] | None = None) -> FlowResult:
         entry = self.hass.config_entries.async_get_entry(self._entry_id)
+        if not entry:
+            return self.async_abort(reason="entry_removed")
         host = entry.data[CONF_HOSTNAME]
         errors: dict[str, str] = {}
         placeholders = {"host": host, "error": ""}
@@ -111,7 +121,8 @@ class EnableMtlsFlow(RepairsFlow):
 async def async_create_fix_flow(
     hass: HomeAssistant, issue_id: str, data: dict[str, Any] | None
 ) -> RepairsFlow:
-    entry_id = (data or {})["entry_id"]
+    payload = data or {}
+    entry_id = payload["entry_id"]
     if issue_id == ISSUE_BROAD_TOKEN:
-        return RestrictTokenFlow(entry_id)
+        return RestrictTokenFlow(entry_id, payload.get("extras", ""))
     return EnableMtlsFlow(entry_id)

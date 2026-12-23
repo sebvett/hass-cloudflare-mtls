@@ -1,8 +1,8 @@
 # Cloudflare mTLS for Home Assistant
 
 Put Home Assistant behind Cloudflare with **mutual TLS** and let the companion app
-through automatically: every app install gets its own client certificate when it
-first registers, and loses it when the install is removed.
+(and your browsers/laptops) through automatically: every app install gets its own
+client certificate when it first registers, and loses it when the install is removed.
 
 ## How it works
 
@@ -10,18 +10,23 @@ first registers, and loses it when the install is removed.
 2. The integration sees the new `mobile_app` registration, generates an ECDSA P-256
    key, has Cloudflare sign a certificate for it, and packs both into a
    password-protected `.p12`.
-3. The phone gets a notification: **Remote access certificate → Install**. The link
-   opens a one-time page on Home Assistant's *local* URL that shows the password and
-   offers the download.
+3. The phone gets a notification: **Remote access certificate → Install** (if push
+   notifications aren't available, Home Assistant posts a persistent notification
+   instead). The link opens a one-time page on Home Assistant's *local* URL with a
+   one-tap **Copy** button for the password and the `.p12` download.
 4. When the device is removed from Home Assistant (Settings → Devices & services →
-   Mobile App → device → Delete), its certificate is revoked in Cloudflare.
+   Mobile App → device → Delete, or via the integration's **Configure** menu), its
+   certificate is revoked in Cloudflare.
 
 ## Requirements
 
 - Home Assistant 2026.11 or later
 - A Cloudflare zone serving Home Assistant
-- Home Assistant configured to trust your reverse proxy (Settings → System →
-  Network: *Trust X-Forwarded-For* and *Trusted proxies*)
+- An existing way to reach Home Assistant from Cloudflare (for example a remotely
+  managed **Cloudflare Tunnel** already running via `cloudflared` / the Cloudflare
+  Tunnel add-on, or your own reverse proxy)
+- Home Assistant configured to trust your reverse proxy (**Settings → System →
+  Network**: *Trust X-Forwarded-For* and *Trusted proxies*)
 
 ## Installation
 
@@ -34,26 +39,32 @@ first registers, and loses it when the install is removed.
 
 ## Setup
 
-Add the integration under Settings → Devices & services → Add integration →
-**Cloudflare mTLS** and paste a Cloudflare API token.
+Add the integration under **Settings → Devices & services → Add integration →
+Cloudflare mTLS** and paste a Cloudflare API token.
 
-### Automatic: paste a broad token
+### Automatic: use the pre-filled setup token
 
-Use a token with broad access, for example one with all permissions on the account.
-At a minimum it needs **SSL and Certificates: Edit**, **Firewall Services: Edit**
-and **Zone: Read**. Add **DNS: Edit** and **Cloudflare Tunnel: Edit** for the
-tunnel route, and **API Tokens: Edit** so the token can restrict itself.
+Click the **Pre-filled setup token** link right in the setup form — it pre-selects
+**SSL and Certificates: Edit**, **Firewall Services: Edit**, **DNS: Edit**,
+**Zone: Read**, **Cloudflare Tunnel: Edit**, and **API Tokens: Edit**.
 
 The integration then:
 
 1. requires client certificates on the hostname
 2. adds a WAF custom rule that blocks requests without a valid, unrevoked
-   certificate, and optionally Home Assistant's `/api/mcp` on that hostname
-3. adds the hostname to the tunnel's public hostnames and creates its DNS record
+   certificate, and optionally blocks external access to Home Assistant's `/api/mcp`
+   endpoint on that hostname (recommended unless you intentionally expose MCP
+   externally)
+3. adds the hostname to the chosen tunnel's public hostnames and creates its proxied
+   DNS record
 4. **restricts its own token** to **SSL and Certificates: Edit** on that zone
+5. probes `https://<hostname>/manifest.json` without a certificate to confirm
+   Cloudflare blocks it, checks Home Assistant's reverse-proxy and External URL
+   settings, and lets you issue certificates immediately for existing phones or the
+   computer you're using
 
-If the token isn't allowed to edit itself, **Repairs** asks you to swap it for a
-restricted one afterwards.
+If the token isn't allowed to edit itself (or self-restriction fails), **Repairs**
+asks you to swap it for a restricted one afterwards.
 
 ### Manual: set up Cloudflare yourself
 
@@ -73,31 +84,77 @@ Cloudflare by hand:
 
 The integration checks this setup when you enter the hostname.
 
-### Afterwards
+### After setup: set your External URL
 
-Devices that were already registered when you set up the integration are left
-alone. Use **Issue certificate** to give one a certificate, or **Adopt
-certificate** to register one you made in the Cloudflare dashboard.
+Make sure Home Assistant's **External URL** (**Settings → System → Network**) and
+the Companion App's **Home Assistant URL** are set to `https://<your-hostname>`, with
+your local IP/URL configured for your home Wi-Fi SSID.
+
+## Managing certificates & devices
+
+Everything is built directly into Home Assistant's native UI:
+
+- **Management portal (`Settings → Devices & services → Cloudflare mTLS → Configure`):**
+  - **Set up this device (browser / laptop):** mints a standalone certificate and
+    shows the one-time local install link and password immediately.
+  - **Issue certificate for a phone / app:** issue or rotate certificates for one or
+    more existing phones. When rotating, the old certificate stays valid until the
+    new `.p12` is downloaded.
+  - **Revoke certificate or remove device:** revoke any phone or browser certificate
+    in Cloudflare, with an option to remove the Mobile App device from Home Assistant
+    at the same time.
+  - **Adopt existing Cloudflare certificate:** link a dashboard-created certificate
+    to a phone so it's revoked if the phone is removed.
+  - **Check Cloudflare & network status:** re-run the live mTLS/WAF probe, proxy
+    check, and list all active certificates and pending links.
+- **Per-device controls:** every Mobile App device (and every standalone browser
+  device) gets native **mTLS certificate** status sensor, **Issue mTLS certificate**
+  button, and **Revoke mTLS certificate** button directly on its device page.
 
 ## Actions
 
+You can also automate everything from **Developer tools → Actions** or automations:
+
 | Action | What it does |
 |---|---|
-| `cloudflare_mtls.issue` | Issue a new certificate for a device, revoke its old one, and push a new link. Returns the link. |
-| `cloudflare_mtls.revoke` | Revoke a device's certificate. |
-| `cloudflare_mtls.adopt` | Record an existing Cloudflare certificate as a device's, so it's revoked with the device. |
-| `cloudflare_mtls.list` | List app installs, their certificate IDs and any pending links. |
+| `cloudflare_mtls.issue` | Issue a new certificate for a `device_id` (app or browser) or a new standalone `name`. Returns the local link. |
+| `cloudflare_mtls.revoke` | Revoke a device's certificate (and remove standalone devices from HA). |
+| `cloudflare_mtls.adopt` | Record an existing Cloudflare certificate as a Mobile App device's, so it's revoked with the device. |
+| `cloudflare_mtls.list` | List app installs and standalone devices, their certificate IDs, and any pending links. |
 
 ## Installing the certificate
 
-**Android:** open the downloaded `hass.p12`. If the phone won't install it from
-there, use Settings → Security & privacy → More security settings → Encryption &
-credentials → Install a certificate → **VPN & app user certificate**.
+**Android:** tap **Copy**, download `hass.p12`, and open it. If the phone won't
+install it from there, use Settings → Security & privacy → More security settings →
+Encryption & credentials → Install a certificate → **VPN & app user certificate**.
 
-**iOS:** import the `.p12` in the Home Assistant app's server settings (client
-certificate). iOS doesn't present the certificate for background requests, so
-location and sensor updates won't reach Home Assistant through Cloudflare. The app
-works normally in the foreground.
+**iOS:** tap **Copy**, download `hass.p12` to Files, and import it in the Home
+Assistant app's server settings (client certificate). iOS doesn't present the
+certificate for background requests, so location and sensor updates won't reach Home
+Assistant through Cloudflare. The app works normally in the foreground.
+
+**Laptop / Desktop browser:** tap **Copy**, download `hass.p12`, and double-click it
+on macOS/Windows to import into your system keychain / Personal certificate store
+(or import it in Firefox / Linux Chrome under Settings → Certificates → Your
+certificates). Restart the browser and pick the certificate when prompted.
+
+## Troubleshooting
+
+- **`403 Forbidden` on the enroll link:** you must be on your home Wi-Fi / local
+  network (not going through Cloudflare). If you're on local Wi-Fi behind a local
+  reverse proxy, make sure *Trust X-Forwarded-For* and *Trusted proxies* are set.
+- **`403 Forbidden` in the app after installing the certificate:** a newly issued
+  certificate or WAF rule can take a few minutes to propagate in Cloudflare. Also
+  confirm client certificates are enabled for the hostname (**Configure → Check
+  Cloudflare & network status**).
+- **No push notification arrived:** apps without push registration (for example
+  minimal/F-Droid Android builds) receive a Home Assistant persistent notification
+  with the link instead. You can also view pending links via **Configure → Check
+  Cloudflare & network status** or `cloudflare_mtls.list`.
+- **Webhooks / third-party callbacks:** the WAF rule blocks *all* requests without a
+  valid client certificate, including external webhooks, Alexa/Google Assistant, and
+  unauthenticated scripts. Use a separate hostname or add a Cloudflare WAF bypass
+  rule if you need external webhook endpoints.
 
 ## Notes
 
