@@ -34,7 +34,10 @@ def device_info_for_key(hass: HomeAssistant, manager: CertManager, key: str) -> 
     devices = dr.async_entries_for_config_entry(dev_reg, key)
     if not devices or not devices[0].identifiers:
         return None
-    return DeviceInfo(identifiers=devices[0].identifiers)
+    dev = devices[0]
+    mobile_entry = manager.mobile_entries().get(key)
+    name = dev.name_by_user or dev.name or (mobile_entry.title if mobile_entry else None)
+    return DeviceInfo(identifiers=dev.identifiers, name=name)
 
 
 def service_device_info(entry: ConfigEntry) -> DeviceInfo:
