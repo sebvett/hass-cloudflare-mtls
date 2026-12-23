@@ -238,6 +238,7 @@ def _install_stubs() -> None:
 _install_stubs()
 
 from custom_components.cloudflare_mtls import (  # noqa: E402
+    EnrollView,
     PAGE,
     CertManager,
     _is_private_client,
@@ -534,6 +535,47 @@ class TestCertManager(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(_is_private_client("100.64.1.2", {"CF-Ray": "abc"}))
         self.assertFalse(_is_private_client("192.168.1.50", {"CF-Connecting-IP": "1.2.3.4"}))
         self.assertFalse(_is_private_client("", {}))
+
+    async def test_enroll_view_end_to_end(self):
+        hass = _FakeHass()
+        entry = ConfigEntry(entry_id="cfg1", domain="cloudflare_mtls", data={CONF_API_TOKEN: "t", CONF_ZONE_ID: "z1"})
+        manager = CertManager(hass, entry)
+        manager.api.create_cert = AsyncMock(
+            side_effect=lambda z, csr, d: {"id": "cf_1", "certificate": _self_signed_pem_from_csr(csr)}
+        )
+        manager.api.revoke_cert = AsyncMock()
+        hass.data = {"cloudflare_mtls": manager}
+        _key, url, _pw = await manager.async_issue_standalone("Laptop")
+        token = url.rsplit("/", 1)[-1]
+
+        view = EnrollView()
+
+        def _req(remote, path, headers=None):
+            return types.SimpleNamespace(
+                app={"hass": hass}, remote=remote, path=path, headers=headers or {}
+            )
+
+        # Public IP -> 403
+        resp_pub = await view.get(_req("8.8.8.8", f"/api/cloudflare_mtls/enroll/{token}"), token)
+        self.assertEqual(resp_pub.kwargs["status"], 403)
+
+        # Cloudflare header -> 403 even on Tailscale IP
+        resp_cf = await view.get(_req("100.64.1.2", f"/api/cloudflare_mtls/enroll/{token}", {"CF-Ray": "x"}), token)
+        self.assertEqual(resp_cf.kwargs["status"], 403)
+
+        # Unknown token on Tailscale IP -> 404
+        resp_404 = await view.get(_req("100.64.1.2", "/api/cloudflare_mtls/enroll/missing"), "missing")
+        self.assertEqual(resp_404.kwargs["status"], 404)
+
+        # Valid HTML page on Tailscale IP -> 200 with Firefox HTTP/3 tip
+        resp_html = await view.get(_req("100.64.1.2", f"/api/cloudflare_mtls/enroll/{token}"), token)
+        self.assertEqual(resp_html.kwargs["content_type"], "text/html")
+        self.assertIn("network.http.http3.enable", resp_html.kwargs["text"])
+
+        # Download .p12 -> 200 PKCS#12 and marks downloaded
+        resp_p12 = await view.get(_req("100.64.1.2", f"/api/cloudflare_mtls/enroll/{token}/hass.p12"), token)
+        self.assertEqual(resp_p12.kwargs["content_type"], "application/x-pkcs12")
+        self.assertIn("downloaded", manager.data["links"][token])
 
 
 if __name__ == "__main__":

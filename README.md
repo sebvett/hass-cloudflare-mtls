@@ -12,8 +12,10 @@ client certificate when it first registers, and loses it when the install is rem
    password-protected `.p12`.
 3. The phone gets a notification: **Remote access certificate → Install** (if push
    notifications aren't available, Home Assistant posts a persistent notification
-   instead). The link opens a one-time page on Home Assistant's *local* URL with a
-   one-tap **Copy** button for the password and the `.p12` download.
+   instead). The link opens a one-time page on Home Assistant's *local* URL (accessible
+   over your local LAN or private VPNs such as Tailscale `100.64.0.0/10`, while
+   blocking Cloudflare and public traffic) with a one-tap **Copy** button for the
+   password and the `.p12` download.
 4. When the device is removed from Home Assistant (Settings → Devices & services →
    Mobile App → device → Delete, or via the integration's **Configure** menu), its
    certificate is revoked in Cloudflare.
@@ -108,8 +110,10 @@ Everything is built directly into Home Assistant's native UI:
   - **Check Cloudflare & network status:** re-run the live mTLS/WAF probe, proxy
     check, and list all active certificates and pending links.
 - **Per-device controls:** every Mobile App device (and every standalone browser
-  device) gets native **mTLS certificate** status sensor, **Issue mTLS certificate**
-  button, and **Revoke mTLS certificate** button directly on its device page.
+  device) gets a native **mTLS certificate** status sensor, **Issue mTLS certificate**
+  button, and **Revoke mTLS certificate** button directly on its device page. Pressing
+  **Issue mTLS certificate** also creates an auto-dismissing Home Assistant
+  notification with a direct install link.
 
 ## Actions
 
@@ -133,16 +137,24 @@ Assistant app's server settings (client certificate). iOS doesn't present the
 certificate for background requests, so location and sensor updates won't reach Home
 Assistant through Cloudflare. The app works normally in the foreground.
 
-**Laptop / Desktop browser:** tap **Copy**, download `hass.p12`, and double-click it
-on macOS/Windows to import into your system keychain / Personal certificate store
-(or import it in Firefox / Linux Chrome under Settings → Certificates → Your
-certificates). Restart the browser and pick the certificate when prompted.
+**macOS / Windows / Chrome:** tap **Copy**, download `hass.p12`, and double-click it
+to import into your system keychain / Personal certificate store (on Linux Chrome,
+import under Settings → Certificates → Your certificates). Restart the browser and
+pick the certificate when prompted.
+
+**Firefox:** tap **Copy**, download `hass.p12`, and import it under Settings →
+Privacy & Security → Certificates → Manage Certificates → Your Certificates → Import.
+If Firefox doesn't prompt for the certificate, open `about:config`, temporarily set
+`network.http.http3.enable` to `false`, then fully quit and reopen Firefox. Once you
+select the certificate and Firefox remembers it for the site, you can re-enable HTTP/3
+and it will continue working.
 
 ## Troubleshooting
 
-- **`403 Forbidden` on the enroll link:** you must be on your home Wi-Fi / local
-  network (not going through Cloudflare). If you're on local Wi-Fi behind a local
-  reverse proxy, make sure *Trust X-Forwarded-For* and *Trusted proxies* are set.
+- **`403 Forbidden` on the enroll link:** you must be on your local LAN or a private
+  VPN such as Tailscale (`100.64.0.0/10`) — Cloudflare and public traffic are blocked.
+  If you're on a local network behind a local reverse proxy, make sure *Trust
+  X-Forwarded-For* and *Trusted proxies* are set.
 - **`403 Forbidden` in the app after installing the certificate:** a newly issued
   certificate or WAF rule can take a few minutes to propagate in Cloudflare. Also
   confirm client certificates are enabled for the hostname (**Configure → Check

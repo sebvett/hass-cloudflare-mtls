@@ -576,10 +576,11 @@ Install a certificate &gt; <b>VPN &amp; app user certificate</b> and pick the fi
 <li>In the Home Assistant app, open the server's settings, choose the client certificate option and import <b>hass.p12</b> with the password.</li></ol></div>
 <div class="card"><strong>Laptop / Desktop browser</strong><ol>
 <li>Tap <b>Copy</b> and download <b>hass.p12</b>.</li>
-<li><b>macOS / Windows:</b> double-click <b>hass.p12</b> to import it into your system keychain / Personal certificate store using the password.</li>
-<li><b>Firefox / Linux Chrome:</b> open browser Settings &gt; Certificates &gt; Your certificates &gt; Import, select <b>hass.p12</b> and paste the password.</li>
-<li>Restart the browser and open your Home Assistant URL; pick this certificate when prompted.</li></ol></div>
-<p><small>This link only works on home Wi-Fi. It stops working 10 minutes after the download, or at the latest {expires}.</small></p>
+<li><b>macOS / Windows (Chrome / Edge / Safari):</b> double-click <b>hass.p12</b> to import it into your system keychain / Personal certificate store using the password.</li>
+<li><b>Firefox:</b> open Settings &gt; Privacy &amp; Security &gt; Certificates &gt; <b>Manage Certificates</b> &gt; <b>Your Certificates</b> &gt; Import, select <b>hass.p12</b> and paste the password. If Firefox doesn't prompt for the certificate, temporarily set <code>network.http.http3.enable</code> to <code>false</code> in <code>about:config</code>, reload to pick the certificate, then you can re-enable it.</li>
+<li><b>Linux Chrome / Chromium:</b> open Settings &gt; Privacy and security &gt; Security &gt; Manage certificates &gt; Your certificates &gt; Import.</li>
+<li>Fully quit and reopen the browser, then open your Home Assistant URL and pick this certificate when prompted.</li></ol></div>
+<p><small>This link only works on your local network or VPN (not through Cloudflare). It stops working 10 minutes after the download, or at the latest {expires}.</small></p>
 <script>
 document.getElementById('copy-btn').addEventListener('click', function() {{
   var pw = document.getElementById('pw').textContent;
